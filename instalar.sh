@@ -37,7 +37,7 @@ if [ ! -f Dockerfile ] && [ -z "${LEYGO_SIN_DESCARGA:-}" ] && command -v curl >/
   echo "Revisando los archivos de instalación…"
   mkdir -p deploy
   faltaron=""
-  for f in docker-compose.yml deploy/Caddyfile deploy/actualizador.sh .env.example LICENCIA.txt README.md; do
+  for f in docker-compose.yml deploy/Caddyfile deploy/actualizador.sh deploy/navegador.sh deploy/apps.sh .env.example LICENCIA.txt README.md; do
     if curl -fsSL "$FUENTE/$f" -o "$f.tmp" 2>/dev/null; then mv "$f.tmp" "$f"; else rm -f "$f.tmp"; faltaron="$faltaron $f"; fi
   done
   chmod +x deploy/actualizador.sh 2>/dev/null || true
@@ -74,6 +74,21 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# ¿Se corrió el instalador de leygo.cl dentro de una instalación que ya existe? Crea una carpeta leygo
+# dentro de la otra y, en vez de actualizar, armaría un leygo nuevo. Se para antes de tocar nada.
+padre="$(cd .. && pwd)"
+if [ ! -f .env ] && [ -f ../docker-compose.yml ] && [ -f ../.env ] && { [ -f ../instalar.sh ] || [ -f ../instalar.ps1 ]; }; then
+  echo
+  echo "✗ Esto se descargó dentro de otra instalación de leygo ($padre): seguir crearía un leygo nuevo"
+  echo "  en $(pwd) en vez de actualizar el que tienes. No cambié nada."
+  echo "  Para actualizar el que tienes:"
+  echo "    cd \"$padre\" && ./instalar.sh"
+  echo "  y borra la carpeta que se creó de más:"
+  echo "    rm -rf \"$(pwd)\""
+  echo "  Si de verdad quieres otro leygo aparte, instálalo desde otra carpeta (con --puerto 8080)."
+  exit 1
+fi
 
 command -v docker >/dev/null || { echo "Falta Docker: instala Docker Desktop (https://docs.docker.com/get-docker/)"; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "Falta 'docker compose' (viene con Docker Desktop o el plugin compose)"; exit 1; }
@@ -168,6 +183,10 @@ elif [ -f deploy/actualizador.sh ]; then
 fi
 
 poner COMPOSE_PROFILES "$perfiles"
+# Navegador del agente: agrega su perfil, la ruta secreta y la URL (LEYGO_NAVEGADOR=0 en .env lo apaga).
+[ -f deploy/navegador.sh ] && sh deploy/navegador.sh
+# Ejecutor de las apps (Artifacts → Apps): servicio aparte que compila sin ver las claves del agente.
+[ -f deploy/apps.sh ] && sh deploy/apps.sh
 
 # Lo que guardó el asistente (data/env.gui) tiene prioridad sobre .env.
 if grep -qE '^(REDIS_HOST|QDRANT_URL|OLLAMA_BASE_URL)=' data/env.gui 2>/dev/null; then
@@ -208,7 +227,7 @@ fi
 if [ -z "$(docker compose ps -q caddy 2>/dev/null)" ] && (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
   echo
   echo "✗ El puerto $p ya está en uso en este computador (¿otro leygo u otro servidor?)."
-  echo "  Elige otro: ./instalar.sh --puerto 8080"
+  echo "  Si es este mismo leygo en otra carpeta, actualízalo desde esa carpeta. Si no, elige otro: ./instalar.sh --puerto 8080"
   exit 1
 fi
 poner LEYGO_PUERTO "$p"

@@ -129,6 +129,11 @@ function Mostrar-Ayuda {
 
 function Salir([int]$codigo) { Pop-Location; exit $codigo }
 
+# Cómo volver a correr este script. Con la política por defecto de Windows (Restricted) ".\instalar.ps1"
+# no corre: los mensajes muestran la forma que funciona siempre.
+$Instalar = '.\instalar.ps1'
+try { if ($EsWindows -and (Get-ExecutionPolicy) -notin @('Unrestricted', 'RemoteSigned', 'Bypass')) { $Instalar = 'powershell -ExecutionPolicy Bypass -File .\instalar.ps1' } } catch { }
+
 Push-Location -LiteralPath $Aqui
 # Cualquier error inesperado: mensaje corto y la consola vuelve a la carpeta donde estabas.
 trap { Write-Host "✗ $_"; Salir 1 }
@@ -210,6 +215,23 @@ for ($i = 0; $i -lt $resto.Count; $i++) {
 }
 if ($Ayuda) { Mostrar-Ayuda; Salir 0 }
 
+# ¿Se corrió el instalador de leygo.cl dentro de una instalación que ya existe? Crea una carpeta leygo
+# dentro de la otra y, en vez de actualizar, armaría un leygo nuevo. Se para antes de tocar nada.
+$Padre = Split-Path -Parent $Aqui
+if (-not (Test-Path -LiteralPath $ArchivoEnv) -and $Padre -and
+    (Test-Path -LiteralPath (Join-Path $Padre 'docker-compose.yml')) -and (Test-Path -LiteralPath (Join-Path $Padre '.env')) -and
+    ((Test-Path -LiteralPath (Join-Path $Padre 'instalar.ps1')) -or (Test-Path -LiteralPath (Join-Path $Padre 'instalar.sh')))) {
+  Write-Host ''
+  Write-Host "✗ Esto se descargó dentro de otra instalación de leygo ($Padre): seguir crearía un leygo nuevo"
+  Write-Host "  en $Aqui en vez de actualizar el que tienes. No cambié nada."
+  Write-Host '  Para actualizar el que tienes:'
+  Write-Host "    cd `"$Padre`"; $Instalar"
+  Write-Host '  y borra la carpeta que se creó de más:'
+  Write-Host "    Remove-Item -Recurse -Force `"$Aqui`""
+  Write-Host '  Si de verdad quieres otro leygo aparte, instálalo desde otra carpeta (con -Puerto 8080).'
+  Salir 1
+}
+
 # ─── Docker ───────────────────────────────────────────────────────────────────
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
   Write-Host 'Falta Docker: instala Docker Desktop con WSL 2 (https://docs.docker.com/desktop/setup/install/windows-install/),'
@@ -219,7 +241,7 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 Docker-Texto compose version | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host "Falta 'docker compose' (viene con Docker Desktop: actualízalo desde https://docs.docker.com/desktop/setup/install/windows-install/)."; Salir 1 }
 Docker-Texto info --format '{{.ServerVersion}}' | Out-Null
-if ($LASTEXITCODE -ne 0) { Write-Host 'Docker no está corriendo: abre Docker Desktop, espera a que diga que está listo y vuelve a correr .\instalar.ps1'; Salir 1 }
+if ($LASTEXITCODE -ne 0) { Write-Host "Docker no está corriendo: abre Docker Desktop, espera a que diga que está listo y vuelve a correr $Instalar"; Salir 1 }
 
 function Es-Puerto([string]$n) { return $n -match '^[0-9]{1,5}$' -and [int]$n -ge 1 -and [int]$n -le 65535 }
 if ($puerto -ne '' -and -not (Es-Puerto $puerto)) { Write-Host 'El puerto debe ser un número entre 1 y 65535 (por ejemplo -Puerto 8080).'; Salir 1 }
@@ -285,7 +307,7 @@ if ($usaOllama) {
 # El botón "Actualizar" usa el servicio actualizador, que monta esta carpeta en la misma ruta dentro
 # del contenedor: con rutas C:\ no funciona. En Windows se actualiza corriendo .\instalar.ps1.
 if (-not (Test-Path -LiteralPath (Join-Path $Aqui 'Dockerfile'))) {
-  Write-Host '  • Actualizador → no disponible en Windows (actualiza con .\instalar.ps1)'
+  Write-Host "  • Actualizador → no disponible en Windows (actualiza con $Instalar)"
 }
 
 Poner COMPOSE_PROFILES ($perfiles -join ',')
@@ -356,7 +378,7 @@ $caddy = (Docker-Texto compose ps -q caddy).Trim()
 if ($caddy -eq '' -and (Puerto-Ocupado ([int]$p))) {
   Write-Host ''
   Write-Host "✗ El puerto $p ya está en uso en este computador (¿otro leygo u otro servidor?)."
-  Write-Host '  Elige otro: .\instalar.ps1 -Puerto 8080'
+  Write-Host "  Si es este mismo leygo en otra carpeta, actualízalo desde esa carpeta. Si no, elige otro: $Instalar -Puerto 8080"
   Salir 1
 }
 Poner LEYGO_PUERTO $p
@@ -383,7 +405,7 @@ else {
     Write-Host '✗ No se pudieron descargar las imágenes de leygo.'
     Write-Host "  Si el error dice `"unauthorized`" o `"denied`", la versión pedida ($(if ($v) { $v } else { 'latest' })) todavía no está"
     Write-Host '  publicada o no es pública en ghcr.io. Revisa https://leygo.cl o prueba más tarde.'
-    Write-Host '  Si dice "toomanyrequests", espera unos minutos y vuelve a correr .\instalar.ps1'
+    Write-Host "  Si dice `"toomanyrequests`", espera unos minutos y vuelve a correr $Instalar"
     Salir 1
   }
   Docker-Consola compose up -d --remove-orphans
@@ -419,6 +441,5 @@ if ($codigo) {
 }
 Write-Host ''
 Write-Host "Los comandos de docker compose se corren dentro de $Aqui"
-Write-Host "Para actualizar: cd `"$Aqui`"; .\instalar.ps1"
-Write-Host '  (si Windows no deja correr scripts: powershell -ExecutionPolicy Bypass -File .\instalar.ps1)'
+Write-Host "Para actualizar: cd `"$Aqui`"; $Instalar"
 Salir 0

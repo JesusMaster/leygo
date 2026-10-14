@@ -70,9 +70,26 @@ restaurar_descargados() {
   # shellcheck disable=SC2086
   git checkout -- $l
 }
+# La configuración de canales que guardas en la GUI vive en data/canales.json. Las versiones anteriores
+# la escribían en config/channels.json (que viene con el código) y eso trababa git pull: se mueve a data/.
+liberar_canales() {
+  git ls-files --error-unmatch config/channels.json >/dev/null 2>&1 || return 0
+  git diff --quiet -- config/channels.json 2>/dev/null && return 0
+  mkdir -p data
+  if [ ! -f data/canales.json ]; then
+    cp config/channels.json data/canales.json
+    echo "Tu configuración de canales pasa a data/canales.json; config/channels.json vuelve a la del código."
+  else
+    cp config/channels.json "data/channels.json.antes-$(date +%Y%m%d-%H%M%S)"
+    echo "config/channels.json tenía cambios locales: quedaron respaldados en data/ y vuelve a la versión del código."
+  fi
+  git checkout -- config/channels.json
+}
 actualizar_codigo() { # id version
   estado "$1" descargando "$2"
   restaurar_descargados >> "$LOG" 2>&1
+  liberar_canales >> "$LOG" 2>&1
+  CADDY_ANTES="$(cksum < deploy/Caddyfile 2>/dev/null)"
   if ! git pull --ff-only > "$LOG" 2>&1; then estado "$1" error "$2" "git pull falló: $(tail -n 3 "$LOG")"; return; fi
   git fetch --tags -q >> "$LOG" 2>&1 || true
   VERSION_APP="$(git describe --tags --always 2>/dev/null || echo dev)"; export VERSION_APP
@@ -80,8 +97,26 @@ actualizar_codigo() { # id version
     estado "$1" error "$2" "No se pudo compilar: $(tail -n 3 "$LOG")"; return
   fi
   estado "$1" reiniciando "$2"
-  if docker compose up -d --no-deps agent gui >> "$LOG" 2>&1; then estado "$1" listo "$2"; echo "actualizador: listo, $VERSION_APP"
+  navegador
+  if docker compose up -d --no-deps agent gui >> "$LOG" 2>&1; then
+    navegador_arriba
+    # El Caddyfile se monta como archivo: si el pull lo cambió, Caddy solo lo lee al reiniciarse.
+    if [ "$(cksum < deploy/Caddyfile 2>/dev/null)" != "$CADDY_ANTES" ]; then docker compose restart caddy >> "$LOG" 2>&1 || echo "actualizador: no se pudo reiniciar caddy (ver $LOG)"; fi
+    estado "$1" listo "$2"; echo "actualizador: listo, $VERSION_APP"
+    # Si el pull trajo un actualizador nuevo, se reinicia para usarlo (Docker lo vuelve a levantar).
+    if [ "$(cksum < deploy/actualizador.sh)" != "$ESTE" ]; then echo "actualizador: hay uno nuevo, me reinicio"; docker restart "$(hostname)" >/dev/null 2>&1; fi
   else estado "$1" error "$2" "No se pudo reiniciar: $(tail -n 3 "$LOG")"; fi
+}
+
+# Navegador del agente: deploy/navegador.sh deja el perfil y la URL en .env; después se levanta (y se
+# baja su imagen si hace falta). Si falla, la actualización sigue: el navegador es opcional.
+ESTE="$(cksum < deploy/actualizador.sh)"
+navegador() { [ -f deploy/navegador.sh ] && sh deploy/navegador.sh >> "$LOG" 2>&1; [ -f deploy/apps.sh ] && sh deploy/apps.sh >> "$LOG" 2>&1; return 0; }
+navegador_arriba() {
+  # El ejecutor de apps usa la imagen del agente: se recrea con la versión nueva.
+  if grep -qE '^COMPOSE_PROFILES=.*apps' .env 2>/dev/null; then docker compose up -d --no-deps apps >> "$LOG" 2>&1 || echo "actualizador: el ejecutor de apps no arrancó (ver $LOG)"; fi
+  grep -qE '^COMPOSE_PROFILES=.*navegador' .env 2>/dev/null || return 0
+  docker compose up -d --no-deps navegador >> "$LOG" 2>&1 || echo "actualizador: el navegador no arrancó (ver $LOG)"
 }
 
 echo "actualizador: vigilando $DIR/$A (modo $modo)"
@@ -105,7 +140,9 @@ while :; do
         estado "$id" error "$v" "No se pudieron descargar las imágenes de la versión $v: $(tail -n 3 "$LOG")"
       else
         estado "$id" reiniciando "$v"
+        navegador
         if docker compose up -d --no-deps agent gui >> "$LOG" 2>&1; then
+          navegador_arriba
           estado "$id" listo "$v"
           echo "actualizador: listo, leygo $v"
         else
