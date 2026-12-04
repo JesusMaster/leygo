@@ -1,6 +1,19 @@
 # Un dominio para todo. DOMAIN viene del entorno de Caddy (docker-compose → .env: DOMAIN=yisus.tudominio.cl).
-{$DOMAIN} {
+# VISTA_DOMAIN (opcional, debe empezar con "vista.", p. ej. vista.yisus.tudominio.cl): dominio propio para la vista previa de las apps,
+# con su propio certificado. En ese host leygo solo responde /api/vista/* (lo filtra el agente), y la app
+# puede correr con allow-same-origin (YouTube y otros reproductores embebidos funcionan). Vacío, no cambia nada.
+{$DOMAIN} {$VISTA_DOMAIN} {
 	encode zstd gzip
+
+	# Dominio de la vista previa (empieza con "vista."): ahí solo /api/vista/*. Ni la GUI ni nada más, para
+	# que una app no pueda abrir la pantalla de inicio de sesión en su mismo origen.
+	@vista {
+		header_regexp Host ^vista\.
+		not path /api/vista/*
+	}
+	handle @vista {
+		respond "Not found" 404
+	}
 
 	# Backend: todo lo que no es la GUI (/empresa/v1/* es la red de la cuenta empresa; /empresa/<pantalla> es de la GUI).
 	@api path /api/* /run /run_sse /apps/* /a2a/* /.well-known/* /webhook /webhook/* /webhooks/* /graphql /empresa/v1/*

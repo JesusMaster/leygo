@@ -139,43 +139,136 @@ Push-Location -LiteralPath $Aqui
 trap { Write-Host "✗ $_"; Salir 1 }
 
 # ─── Archivos de instalación al día ───────────────────────────────────────────
-# Instalación descargada (sin Dockerfile): antes de nada trae la última versión de los archivos de
-# instalación (docker-compose.yml, Caddyfile y este mismo script). Tus datos, tu .env y tu config/
+# Instalación descargada (sin Dockerfile): antes de nada trae los archivos de instalación de la versión
+# que corresponde (docker-compose.yml, Caddyfile y este mismo script). Tus datos, tu .env y tu config/
 # no se tocan. LEYGO_SIN_DESCARGA=1 lo salta (lo usa el instalador de leygo.cl, que ya bajó todo).
-$Fuente = if ($env:LEYGO_FUENTE) { $env:LEYGO_FUENTE.TrimEnd('/') } else { 'https://raw.githubusercontent.com/JesusMaster/leygo/main' }
+#
+# Se bajan del tag de la versión (v1.9.0), no de la rama principal, y solo se usan si coinciden con
+# SHA256SUMS y ese archivo trae la firma de leygo. La llave pública va aquí abajo, no se descarga.
+# Si algo no coincide, se detiene sin cambiar nada; si no hay red, sigue con los archivos que tienes.
+$FirmaLeygo = 'leygo namespaces="leygo-distribucion" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGgEil6HnKylAkba4eih8l7Ou5P9+y5pbip7MiFo385I'
+$Fuente = if ($env:LEYGO_FUENTE) { $env:LEYGO_FUENTE.TrimEnd('/') } else { 'https://raw.githubusercontent.com/JesusMaster/leygo' }
+$Fuente = $Fuente -replace '/main$', ''   # sin rama: se le agrega el tag
+
+function Bajar([string]$url, [string]$destino) {
+  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $url -OutFile $destino; return ((Get-Item -LiteralPath $destino).Length -gt 0) } catch { return $false }
+}
+function Es-Version([string]$v) { return $v -match '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$' }
+
+# Corre un programa con la entrada desde un archivo, byte a byte: lo redirige cmd (o sh). PowerShell, con una
+# tubería o con Start-Process -RedirectStandardInput, la vuelve a escribir como texto y la firma ya no calza.
+function Correr-ConEntrada([string]$exe, [string[]]$argumentos, [string]$entrada) {
+  $q = '"'
+  $linea = (@($exe) + $argumentos | ForEach-Object { "$q$_$q" }) -join ' '
+  $linea += " < $q$entrada$q"
+  try {
+    if ($EsWindows) {
+      $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/d /s /c $q$linea > nul 2>&1$q" -NoNewWindow -Wait -PassThru
+      return $p.ExitCode
+    }
+    $ErrorActionPreference = 'Continue'
+    & /bin/sh -c "$linea >/dev/null 2>&1"
+    return $LASTEXITCODE
+  } catch { return 255 }
+}
+
+# ssh-keygen verifica firmas desde OpenSSH 8.1 (Windows 11 lo trae). Si no está o no calza, se verifica dentro de Docker.
+function Firma-Ok([string]$d) {
+  if ($FirmaLeygo -notmatch 'ssh-ed25519') { Write-Host '  ✗ Este instalador no trae la llave de firma de leygo.'; return $false }
+  [IO.File]::WriteAllText((Join-Path $d '.firmantes'), "$FirmaLeygo`n", $Utf8SinBom)
+  $sums = Join-Path $d 'SHA256SUMS'
+  $ssh = Get-Command ssh-keygen -ErrorAction SilentlyContinue
+  if ($ssh) {
+    $ErrorActionPreference = 'Continue'
+    $prueba = (& $ssh.Source -Y verify 2>&1 | Out-String)
+    if ($prueba -notmatch 'unknown option|illegal option|invalid option') {
+      $codigo = Correr-ConEntrada $ssh.Source @('-Y', 'verify', '-f', (Join-Path $d '.firmantes'), '-I', 'leygo', '-n', 'leygo-distribucion', '-s', (Join-Path $d 'SHA256SUMS.sig')) $sums
+      if ($codigo -eq 0) { return $true }
+      # Si no calzó, se confirma con Docker (si está): así una ruta rara de Windows no frena la instalación.
+    }
+  }
+  if (Get-Command docker -ErrorAction SilentlyContinue) {
+    $null = Docker-Texto run --rm -v "${d}:/v:ro" alpine:3.20 sh -c 'apk add -q --no-cache openssh-keygen >/dev/null 2>&1 && ssh-keygen -Y verify -f /v/.firmantes -I leygo -n leygo-distribucion -s /v/SHA256SUMS.sig < /v/SHA256SUMS'
+    return ($LASTEXITCODE -eq 0)
+  }
+  Write-Host '  ✗ No hay cómo verificar la firma: falta ssh-keygen (OpenSSH 8.1 o más nuevo) o Docker.'
+  return $false
+}
+
+# Baja la versión $v a la carpeta $d: 0 = verificada · 1 = no coincide (no se usa nada) · 2 = no se pudo bajar.
+function Traer-Version([string]$v, [string]$d) {
+  $base = "$Fuente/v$v"
+  if (-not (Bajar "$base/SHA256SUMS" (Join-Path $d 'SHA256SUMS')) -or -not (Bajar "$base/SHA256SUMS.sig" (Join-Path $d 'SHA256SUMS.sig'))) { return 2 }
+  if (-not (Firma-Ok $d)) { Write-Host "  ✗ SHA256SUMS de la versión $v no tiene la firma de leygo."; return 1 }
+  $lineas = @([IO.File]::ReadAllText((Join-Path $d 'SHA256SUMS'), $Utf8SinBom) -split "`n" | Where-Object { $_ -ne '' })
+  if (-not ($lineas -match '^[0-9a-f]{64}  VERSION$')) { Write-Host "  ✗ SHA256SUMS de la versión $v no dice qué versión es."; return 1 }
+  foreach ($l in $lineas) {
+    if ($l -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9._/-]+)$') { Write-Host '  ✗ Línea no válida en SHA256SUMS.'; return 1 }
+    $h = $Matches[1]; $f = $Matches[2]
+    if ($f.StartsWith('/') -or $f.Contains('..') -or $f.StartsWith('SHA256SUMS')) { Write-Host "  ✗ Ruta no permitida en SHA256SUMS: $f"; return 1 }
+    $destino = Join-Path $d $f
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destino) | Out-Null
+    if (-not (Bajar "$base/$f" $destino)) { return 2 }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $destino).Hash.ToLower() -ne $h) { Write-Host "  ✗ $f de la versión $v no coincide con SHA256SUMS."; return 1 }
+  }
+  if ([IO.File]::ReadAllText((Join-Path $d 'VERSION')).Trim() -ne $v) { Write-Host "  ✗ Lo publicado como $v es otra versión."; return 1 }
+  return 0
+}
+
 if (-not (Test-Path -LiteralPath (Join-Path $Aqui 'Dockerfile')) -and -not $env:LEYGO_SIN_DESCARGA) {
   Write-Host 'Revisando los archivos de instalación…'
   try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-  New-Item -ItemType Directory -Force -Path (Join-Path $Aqui 'deploy') | Out-Null
-  $faltaron = @()
-  foreach ($f in 'docker-compose.yml', 'deploy/Caddyfile', 'deploy/actualizador.sh', '.env.example', 'LICENCIA.txt', 'README.md', 'instalar.sh') {
-    $destino = Join-Path $Aqui $f
-    try {
-      Invoke-WebRequest -UseBasicParsing -Uri "$Fuente/$f" -OutFile "$destino.tmp"
-      Move-Item -LiteralPath "$destino.tmp" -Destination $destino -Force
-    } catch {
-      Remove-Item -LiteralPath "$destino.tmp" -Force -ErrorAction SilentlyContinue
-      $faltaron += $f
+  # La versión: -Version / --version, la fijada en .env o la última publicada.
+  $pedida = $Version
+  if (-not $pedida -and $Resto) {
+    $r = @($Resto | ForEach-Object { "$_" })
+    for ($i = 0; $i -lt $r.Count; $i++) {
+      if ($r[$i] -eq '--version' -and $i + 1 -lt $r.Count) { $pedida = $r[$i + 1] }
+      elseif ($r[$i] -like '--version=*') { $pedida = $r[$i].Substring(10) }
     }
   }
-  if ($faltaron.Count) { Write-Host "  ! No se pudieron bajar: $($faltaron -join ' ') (sigo con los que tienes)." }
-
-  $nuevo = Join-Path $Aqui 'instalar.ps1.nuevo'
-  try {
-    Invoke-WebRequest -UseBasicParsing -Uri "$Fuente/instalar.ps1" -OutFile $nuevo
-    if ((Get-Item -LiteralPath $nuevo).Length -gt 0 -and
-        (Get-FileHash -LiteralPath $nuevo).Hash -ne (Get-FileHash -LiteralPath $PSCommandPath).Hash) {
-      Move-Item -LiteralPath $nuevo -Destination $PSCommandPath -Force
-      Write-Host '  • instalar.ps1 actualizado: sigo con la versión nueva.'
-      # Mismas opciones, sin volver a descargar. La variable se borra al terminar: si no, quedaría
-      # en tu consola y el próximo .\instalar.ps1 no revisaría los archivos.
-      $env:LEYGO_SIN_DESCARGA = '1'
-      $opciones = @{}; foreach ($k in $PSBoundParameters.Keys) { $opciones[$k] = $PSBoundParameters[$k] }
-      try { & $PSCommandPath @opciones; $codigo = $LASTEXITCODE } finally { Remove-Item Env:LEYGO_SIN_DESCARGA -ErrorAction SilentlyContinue }
-      Salir $codigo
-    }
-  } catch { }
-  Remove-Item -LiteralPath $nuevo -Force -ErrorAction SilentlyContinue
+  if (-not $pedida) { $pedida = (Leer LEYGO_VERSION) }
+  $pedida = "$pedida" -replace '^v', ''; if ($pedida -eq 'latest') { $pedida = '' }
+  $elegida = $pedida
+  if (-not $elegida) { try { $elegida = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$Fuente/main/VERSION").Content.ToString().Trim() } catch { $elegida = '' } }
+  $tienes = ''; try { $tienes = [IO.File]::ReadAllText((Join-Path $Aqui 'VERSION')).Trim() } catch { }
+  if (-not (Es-Version $elegida)) {
+    Write-Host '  ! No se pudo saber qué versión bajar: sigo con los archivos que tienes.'
+  } elseif (-not $pedida -and (Es-Version $tienes) -and ([version]$tienes -gt [version]$elegida)) {
+    Write-Host "  ! La última publicada ($elegida) es anterior a la que tienes ($tienes): no cambio los archivos."
+  } else {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("leygo-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    try {
+      $r = Traer-Version $elegida $tmp
+      if ($r -eq 1) {
+        Write-Host "✗ Los archivos de instalación de la versión $elegida no son los que firmó leygo. No cambié nada."
+        Salir 1
+      } elseif ($r -eq 2) {
+        Write-Host "  ! No se pudieron bajar los archivos de la versión ${elegida}: sigo con los que tienes."
+      } else {
+        New-Item -ItemType Directory -Force -Path (Join-Path $Aqui 'deploy'), (Join-Path $Aqui 'config') | Out-Null
+        foreach ($f in 'docker-compose.yml', 'deploy/Caddyfile', 'deploy/actualizador.sh', 'deploy/navegador.sh', 'deploy/apps.sh', '.env.example', 'LICENCIA.txt', 'README.md', 'instalar.sh', 'VERSION') {
+          $origen = Join-Path $tmp $f
+          if (Test-Path -LiteralPath $origen) { Copy-Item -LiteralPath $origen -Destination (Join-Path $Aqui $f) -Force }
+        }
+        $canales = Join-Path $Aqui 'config/channels.json'
+        if (-not (Test-Path -LiteralPath $canales) -and (Test-Path -LiteralPath (Join-Path $tmp 'config/channels.json'))) { Copy-Item -LiteralPath (Join-Path $tmp 'config/channels.json') -Destination $canales }
+        Write-Host "  • Archivos de la versión $elegida verificados con la firma de leygo."
+        $nuevo = Join-Path $tmp 'instalar.ps1'
+        if ((Test-Path -LiteralPath $nuevo) -and (Get-FileHash -LiteralPath $nuevo).Hash -ne (Get-FileHash -LiteralPath $PSCommandPath).Hash) {
+          Copy-Item -LiteralPath $nuevo -Destination $PSCommandPath -Force
+          Write-Host '  • instalar.ps1 actualizado: sigo con la versión nueva.'
+          # Mismas opciones, sin volver a descargar. La variable se borra al terminar: si no, quedaría
+          # en tu consola y el próximo .\instalar.ps1 no revisaría los archivos.
+          $env:LEYGO_SIN_DESCARGA = '1'
+          $opciones = @{}; foreach ($k in $PSBoundParameters.Keys) { $opciones[$k] = $PSBoundParameters[$k] }
+          try { & $PSCommandPath @opciones; $codigo = $LASTEXITCODE } finally { Remove-Item Env:LEYGO_SIN_DESCARGA -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+          Salir $codigo
+        }
+      }
+    } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+  }
 }
 
 # ─── Opciones ─────────────────────────────────────────────────────────────────

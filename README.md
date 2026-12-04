@@ -84,6 +84,17 @@ cd leygo && ./instalar.sh
 
 Baja las imágenes nuevas y reinicia. Tus datos (`data/`), tu `.env` y tu `config/` no se tocan. Una instalación anterior al botón lo recibe al actualizarla una vez desde la consola con los archivos nuevos de instalación (`docker-compose.yml` y `deploy/actualizador.sh`).
 
+### Archivos firmados
+
+Cada versión de este repositorio tiene su tag (`v1.9.0`) con `SHA256SUMS` (la suma de cada archivo y `VERSION`) y su firma `SHA256SUMS.sig`. `./instalar.sh`, `.\instalar.ps1` y el botón **Actualizar** bajan los archivos del tag de la versión que instalan, no de la rama principal, y solo los usan si la firma es la de leygo y cada suma coincide; si algo no calza, se detienen sin cambiar nada. La llave pública va dentro de esos scripts y en `deploy/firma.pub`. Para revisarlo a mano:
+
+```bash
+ssh-keygen -Y verify -f <(echo 'leygo namespaces="leygo-distribucion" '"$(grep -o 'ssh-ed25519 [^ ]*' deploy/firma.pub)") \
+  -I leygo -n leygo-distribucion -s SHA256SUMS.sig < SHA256SUMS && sha256sum -c SHA256SUMS
+```
+
+La primera descarga (`curl … | bash`) confía en este repositorio; desde ahí, cada actualización se verifica con la llave que ya tienes. La verificación usa `ssh-keygen` (OpenSSH 8.1 o más nuevo, viene en Mac y Linux); si no está, se hace dentro de Docker.
+
 ## Tus datos
 
 Todo queda en la carpeta `leygo`: `data/` (base SQLite, agentes personalizados, adjuntos), `config/` y `.env`, más los volúmenes de Docker de Redis y Qdrant. Para respaldar, copia esa carpeta.

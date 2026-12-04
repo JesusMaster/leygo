@@ -1,0 +1,5 @@
+# Llave pública con que se firman los archivos de instalación de leygo (SHA256SUMS de cada versión).
+# Formato "allowed signers" de ssh-keygen. La crea scripts/crear_clave_firma.sh (una sola vez); la llave
+# privada queda en tu computador, nunca en el repositorio ni en GitHub.
+# Mientras no haya una línea "leygo namespaces=..." aquí, scripts/empaquetar_distribucion.sh no publica.
+leygo namespaces="leygo-distribucion" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGgEil6HnKylAkba4eih8l7Ou5P9+y5pbip7MiFo385I

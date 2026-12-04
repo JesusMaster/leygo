@@ -50,7 +50,8 @@ services:
       options: { max-size: "5m", max-file: "2" }
 
   # Ejecutor de las apps (perfil "apps"): compila las apps que programa el agente en Artifacts → Apps
-  # (micro-generate, npm sin scripts, tsc, vite). Es la imagen del agente con otro comando, SIN el .env:
+  # (micro-generate, npm sin scripts, tsc, vite) y corre los servidores MCP locales de la lista aprobada
+  # (Integraciones → Catálogo → Servidores locales: npm o PyPI con uv, en data/apps/.mcp). Es la imagen del agente con otro comando, SIN el .env:
   # solo ve data/apps y no tiene las claves de leygo. deploy/apps.sh deja en .env el perfil,
   # APPS_RUNNER_TOKEN y APPS_RUNNER_URL. LEYGO_APPS=0 lo apaga (entonces compila el agente).
   apps:
@@ -96,6 +97,8 @@ services:
       - "${LEYGO_HTTPS:-443:443}"
     environment:
       DOMAIN: ${DOMAIN:-:80}
+      # Dominio propio para la vista previa de las apps (opcional; ver deploy/Caddyfile).
+      VISTA_DOMAIN: ${VISTA_DOMAIN:-}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
