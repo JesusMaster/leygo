@@ -58,7 +58,8 @@ Si Windows no deja correr scripts: `powershell -ExecutionPolicy Bypass -File .\i
 | `--todo` / `--ninguno` | Los tres / ninguno. |
 | `--dominio X` | Dominio con TLS automático (sin esto: `http://localhost`). |
 | `--puerto 8080` | Puerto de la interfaz en tu computador (sin esto: 80). |
-| `--version 1.4.0` | Fija una versión. Sin esto, la última. |
+| `--version 1.4.0` | Fija esa versión: `./instalar.sh` no la cambia. Sin esto, la última (queda escrita en `.env` y `./instalar.sh` la sube); `--version latest` la suelta. |
+| `--red` / `--solo-local` | Sin dominio, la interfaz solo se abre desde este computador (`127.0.0.1`). `--red` la abre a los equipos de tu red (sin TLS); `--solo-local` la vuelve a cerrar. |
 
 La selección queda en `.env`: correr `./instalar.sh` sin opciones repite lo mismo.
 

@@ -13,9 +13,12 @@
 #   --ninguno      ninguno en Docker (usa los tuyos o servicios en la nube)
 #   --dominio X    dominio para Caddy (por defecto :80, http://localhost sin TLS)
 #   --puerto N     puerto de la interfaz en tu computador (por defecto 80: http://localhost:N)
-#   --version X    versión de leygo a instalar (por defecto la última; queda en .env)
+#   --version X    fija esa versión (queda en .env; sin esto, la última y ./instalar.sh la actualiza;
+#                  --version latest vuelve a seguir la última)
 #   --sin-build    no reconstruye ni descarga las imágenes
 #   --sin-actualizador  sin el botón "Actualizar" de la interfaz (el servicio que tiene acceso a Docker)
+#   --red          sin dominio: la interfaz también se abre desde otros equipos de tu red (por defecto, solo
+#                  desde este computador); --solo-local vuelve a cerrarla
 #
 # Con el código fuente (hay Dockerfile) arma las imágenes; en la instalación descargada de
 # leygo.cl baja las ya compiladas (docker compose pull). Correrlo de nuevo actualiza.
@@ -75,14 +78,19 @@ es_version() { printf '%s' "$1" | grep -qE '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$
 mas_nueva() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)" = "$1" ]; }
 if [ ! -f Dockerfile ] && [ -z "${LEYGO_SIN_DESCARGA:-}" ] && command -v curl >/dev/null 2>&1; then
   echo "Revisando los archivos de instalación…"
-  # La versión: --version, la fijada en .env o la última publicada.
+  # La versión: --version, la que fijaste (LEYGO_VERSION_FIJA=1 en .env) o la última publicada.
   pedida=""; ant=""
   for a in "$@"; do case "$a" in --version=*) pedida="${a#*=}" ;; esac; [ "$ant" = --version ] && pedida="$a"; ant="$a"; done
-  [ -n "$pedida" ] || pedida="$(grep -E '^LEYGO_VERSION=' .env 2>/dev/null | tail -n1 | cut -d= -f2- | sed -e 's/[[:space:]]*#.*$//' -e "s/['\"]//g" || true)"
+  envv="$(grep -E '^LEYGO_VERSION=' .env 2>/dev/null | tail -n1 | cut -d= -f2- | sed -e 's/[[:space:]]*#.*$//' -e "s/['\"]//g" -e 's/^v//' || true)"
+  fija="$(grep -E '^LEYGO_VERSION_FIJA=' .env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d ' \r\n' || true)"
+  tienes="$(tr -d ' \r\n' < VERSION 2>/dev/null || true)"
+  # Antes del archivo VERSION, una versión concreta en .env la había fijado alguien con --version: se respeta.
+  if [ -z "$pedida" ] && es_version "$envv" && { [ "$fija" = 1 ] || [ -z "$tienes" ]; }; then
+    pedida="$envv"; export LEYGO_VERSION_FIJADA=1
+  fi
   pedida="${pedida#v}"; [ "$pedida" = latest ] && pedida=""
   elegida="$pedida"
   [ -n "$elegida" ] || elegida="$(curl -fsSL --max-time 30 "$FUENTE/main/VERSION" 2>/dev/null | tr -d ' \r\n' || true)"
-  tienes="$(tr -d ' \r\n' < VERSION 2>/dev/null || true)"
   if ! es_version "$elegida"; then
     echo "  ! No se pudo saber qué versión bajar: sigo con los archivos que tienes."
   elif [ -z "$pedida" ] && es_version "$tienes" && mas_nueva "$tienes" "$elegida"; then
@@ -114,7 +122,7 @@ if [ ! -f Dockerfile ] && [ -z "${LEYGO_SIN_DESCARGA:-}" ] && command -v curl >/
   fi
 fi
 
-redis=0; qdrant=0; ollama=0; dominio=""; build=1; eligio=0; version=""; puerto=""; actualizador=""
+redis=0; qdrant=0; ollama=0; dominio=""; build=1; eligio=0; version=""; puerto=""; actualizador=""; red=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --redis) redis=1; eligio=1 ;;
@@ -126,6 +134,8 @@ while [ $# -gt 0 ]; do
     --dominio=*) dominio="${1#*=}" ;;
     --sin-build) build=0 ;;
     --sin-actualizador) actualizador=0 ;;
+    --red) red=1 ;;
+    --solo-local) red=0 ;;
     --con-actualizador) actualizador=1 ;;
     --puerto) shift; puerto="${1:-}" ;;
     --puerto=*) puerto="${1#*=}" ;;
@@ -277,9 +287,15 @@ fi
 # que varios leygo convivan; con dominio propio se usan 80 y 443 (los necesita el certificado).
 p="${puerto:-$(leer LEYGO_PUERTO)}"; [ -n "$p" ] || p=80
 if [ $local_ = 1 ]; then
-  poner LEYGO_HTTPS 443
+  # Sin dominio, solo este computador (antes se abría a toda la red, sin TLS). --red lo abre; si ya estaba abierto, sigue.
+  b="$(leer LEYGO_BIND)"
+  if [ "$red" = 1 ]; then b=0.0.0.0; elif [ "$red" = 0 ] || [ -z "$b" ]; then b=127.0.0.1; fi
+  poner LEYGO_BIND "$b"
+  poner LEYGO_HTTPS "$b::443"
   if [ "$p" = 80 ]; then url="http://localhost"; else url="http://localhost:$p"; fi
+  [ "$b" = 127.0.0.1 ] || echo "  ! La interfaz queda abierta a tu red (sin TLS). Para cerrarla: ./instalar.sh --solo-local"
 else
+  poner LEYGO_BIND 0.0.0.0
   poner LEYGO_HTTPS 443:443
   [ "$p" = 80 ] || echo "  ! Con dominio propio conviene el puerto 80: Caddy lo usa para sacar el certificado."
   url="https://$(leer DOMAIN)"
@@ -299,7 +315,18 @@ echo "  • Dominio → $(leer DOMAIN)$([ $local_ = 1 ] && echo " (local)")"
 echo "  • Puerto  → $p"
 echo "  • Proyecto de Docker → $(leer COMPOSE_PROJECT_NAME)"
 
-if [ -n "$version" ]; then poner LEYGO_VERSION "${version#v}"; fi
+# --version la fija (LEYGO_VERSION_FIJA=1: ./instalar.sh no la cambia). Sin fijar, en la instalación descargada
+# LEYGO_VERSION queda con la versión que se verificó (no "latest", que cambia sola) y ./instalar.sh la sube.
+# --version latest la suelta.
+if [ "${version#v}" = latest ]; then
+  poner LEYGO_VERSION_FIJA 0
+  if [ ! -f Dockerfile ] && es_version "$(tr -d ' \r\n' < VERSION 2>/dev/null || true)"; then poner LEYGO_VERSION "$(tr -d ' \r\n' < VERSION)"; else poner LEYGO_VERSION latest; fi
+elif [ -n "$version" ] || [ -n "${LEYGO_VERSION_FIJADA:-}" ]; then
+  [ -z "$version" ] || poner LEYGO_VERSION "${version#v}"
+  poner LEYGO_VERSION_FIJA 1
+elif [ ! -f Dockerfile ] && es_version "$(tr -d ' \r\n' < VERSION 2>/dev/null || true)" && [ "$(leer LEYGO_VERSION_FIJA)" != 1 ]; then
+  poner LEYGO_VERSION "$(tr -d ' \r\n' < VERSION)"
+fi
 v="$(leer LEYGO_VERSION)"; echo "  • Versión → ${v:-la última}"
 echo
 

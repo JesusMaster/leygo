@@ -14,6 +14,8 @@
 #   -Puerto N      puerto de la interfaz en tu computador (por defecto 80: http://localhost:N)
 #   -Version X     versión de leygo a instalar (por defecto la última; queda en .env)
 #   -SinBuild      no reconstruye ni descarga las imágenes
+#   -Red           sin dominio: la interfaz también se abre desde otros equipos de tu red (por defecto,
+#                  solo desde este computador); -SoloLocal vuelve a cerrarla
 #
 # En Windows no hay botón "Actualizar" en la interfaz (el servicio actualizador no funciona con
 # rutas C:\): para actualizar, corre .\instalar.ps1 de nuevo.
@@ -38,6 +40,8 @@ param(
   [string]$Puerto = '',
   [string]$Version = '',
   [switch]$SinBuild,
+  [switch]$Red,
+  [switch]$SoloLocal,
   [switch]$Ayuda,
   # Lo que no es un parámetro de arriba: la forma --redis, --puerto 8080, -h, …
   [Parameter(ValueFromRemainingArguments = $true)][object[]]$Resto
@@ -227,11 +231,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $Aqui 'Dockerfile')) -and -not $env:
       elseif ($r[$i] -like '--version=*') { $pedida = $r[$i].Substring(10) }
     }
   }
-  if (-not $pedida) { $pedida = (Leer LEYGO_VERSION) }
+  # Sin -Version: la que fijaste (LEYGO_VERSION_FIJA=1) o la última publicada. Antes del archivo VERSION, una
+  # versión concreta en .env la había fijado alguien con -Version: se respeta.
+  $tienes = ''; try { $tienes = [IO.File]::ReadAllText((Join-Path $Aqui 'VERSION')).Trim() } catch { }
+  $envv = "$(Leer LEYGO_VERSION)" -replace '^v', ''
+  if (-not $pedida -and (Es-Version $envv) -and ((Leer LEYGO_VERSION_FIJA) -eq '1' -or -not $tienes)) { $pedida = $envv; $env:LEYGO_VERSION_FIJADA = '1' }
   $pedida = "$pedida" -replace '^v', ''; if ($pedida -eq 'latest') { $pedida = '' }
   $elegida = $pedida
   if (-not $elegida) { try { $elegida = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$Fuente/main/VERSION").Content.ToString().Trim() } catch { $elegida = '' } }
-  $tienes = ''; try { $tienes = [IO.File]::ReadAllText((Join-Path $Aqui 'VERSION')).Trim() } catch { }
   if (-not (Es-Version $elegida)) {
     Write-Host '  ! No se pudo saber qué versión bajar: sigo con los archivos que tienes.'
   } elseif (-not $pedida -and (Es-Version $tienes) -and ([version]$tienes -gt [version]$elegida)) {
@@ -276,6 +283,7 @@ $build = -not $SinBuild
 $eligio = $Redis -or $Qdrant -or $Ollama -or $Todo -or $Ninguno
 $usaRedis = [bool]($Redis -or $Todo); $usaQdrant = [bool]($Qdrant -or $Todo); $usaOllama = [bool]($Ollama -or $Todo)
 $dominio = $Dominio; $puerto = $Puerto; $version = $Version
+$abrirRed = [bool]$Red; $cerrarRed = [bool]$SoloLocal
 
 # La forma de la documentación de Mac y Linux: --redis, --puerto 8080, --puerto=8080, …
 $resto = @(if ($Resto) { $Resto | ForEach-Object { "$_" } })
@@ -289,6 +297,8 @@ for ($i = 0; $i -lt $resto.Count; $i++) {
     '^--(todo|local)$' { $usaRedis = $true; $usaQdrant = $true; $usaOllama = $true; $eligio = $true; break }
     '^--ninguno$' { $eligio = $true; break }
     '^--sin-build$' { $build = $false; break }
+    '^--red$' { $abrirRed = $true; break }
+    '^--solo-local$' { $cerrarRed = $true; break }
     # El actualizador no corre en Windows: se aceptan para que los comandos de Mac y Linux no fallen.
     '^-(-sin-actualizador|-con-actualizador|SinActualizador|ConActualizador)$' { break }
     '^--(dominio|puerto|version)$' {
@@ -450,9 +460,15 @@ if ((Leer COMPOSE_PROJECT_NAME) -eq '') {
 $p = if ($puerto -ne '') { $puerto } else { Leer LEYGO_PUERTO }
 if (-not (Es-Puerto $p)) { $p = '80' }
 if ($esLocal) {
-  Poner LEYGO_HTTPS 443
+  # Sin dominio, solo este computador (antes se abría a toda la red, sin TLS). -Red lo abre; si ya estaba abierto, sigue.
+  $b = Leer LEYGO_BIND
+  if ($abrirRed) { $b = '0.0.0.0' } elseif ($cerrarRed -or -not $b) { $b = '127.0.0.1' }
+  Poner LEYGO_BIND $b
+  Poner LEYGO_HTTPS "${b}::443"
   $url = if ($p -eq '80') { 'http://localhost' } else { "http://localhost:$p" }
+  if ($b -ne '127.0.0.1') { Write-Host "  ! La interfaz queda abierta a tu red (sin TLS). Para cerrarla: $Instalar -SoloLocal" }
 } else {
+  Poner LEYGO_BIND '0.0.0.0'
   Poner LEYGO_HTTPS '443:443'
   if ($p -ne '80') { Write-Host '  ! Con dominio propio conviene el puerto 80: Caddy lo usa para sacar el certificado.' }
   $url = "https://$(Leer DOMAIN)"
@@ -481,7 +497,20 @@ Write-Host "  • Dominio → $(Leer DOMAIN)$(if ($esLocal) { ' (local)' })"
 Write-Host "  • Puerto  → $p"
 Write-Host "  • Proyecto de Docker → $(Leer COMPOSE_PROJECT_NAME)"
 
-if ($version -ne '') { Poner LEYGO_VERSION ($version -replace '^v', '') }
+# -Version la fija (LEYGO_VERSION_FIJA=1: .\instalar.ps1 no la cambia); -Version latest la suelta. Sin fijar,
+# en la instalación descargada LEYGO_VERSION queda con la versión que se verificó y .\instalar.ps1 la sube.
+$verificada = ''; try { $verificada = [IO.File]::ReadAllText((Join-Path $Aqui 'VERSION')).Trim() } catch { }
+$descargada = -not (Test-Path -LiteralPath (Join-Path $Aqui 'Dockerfile'))
+if (($version -replace '^v', '') -eq 'latest') {
+  Poner LEYGO_VERSION_FIJA 0
+  if ($descargada -and (Es-Version $verificada)) { Poner LEYGO_VERSION $verificada } else { Poner LEYGO_VERSION latest }
+} elseif ($version -ne '' -or $env:LEYGO_VERSION_FIJADA) {
+  if ($version -ne '') { Poner LEYGO_VERSION ($version -replace '^v', '') }
+  Poner LEYGO_VERSION_FIJA 1
+} elseif ($descargada -and (Es-Version $verificada) -and (Leer LEYGO_VERSION_FIJA) -ne '1') {
+  Poner LEYGO_VERSION $verificada
+}
+Remove-Item Env:LEYGO_VERSION_FIJADA -ErrorAction SilentlyContinue   # no queda en tu consola
 $v = Leer LEYGO_VERSION
 Write-Host "  • Versión → $(if ($v) { $v } else { 'la última' })"
 Write-Host ''

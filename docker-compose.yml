@@ -32,7 +32,7 @@ services:
   # y NAVEGADOR_URL. LEYGO_NAVEGADOR=0 en .env lo apaga. La versión es la de playwright-core (package.json).
   # Sus páginas salen a internet por un proxy dentro del agente que no deja entrar a direcciones internas.
   navegador:
-    image: mcr.microsoft.com/playwright:v1.63.0-noble
+    image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
     profiles: [navegador]
     restart: unless-stopped
     init: true
@@ -87,7 +87,7 @@ services:
       options: { max-size: "5m", max-file: "2" }
 
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     # LEYGO_PUERTO: puerto de la interfaz en tu computador (./instalar.sh --puerto 8080).
     # LEYGO_BIND: 127.0.0.1 en instalaciones locales (solo este computador; ./instalar.sh --red la abre a tu
@@ -112,7 +112,7 @@ services:
   # La carpeta va montada en la misma ruta que en tu computador (LEYGO_DIR) para que docker compose
   # encuentre ./data, ./config y el .env. Sin él, se actualiza con ./instalar.sh.
   actualizador:
-    image: docker:27-cli
+    image: docker:27-cli@sha256:851f91d241214e7c6db86513b270d58776379aacc5eb9c4a87e5b47115e3065c
     profiles: [actualizador]
     restart: unless-stopped
     entrypoint: ["/bin/sh", "${LEYGO_DIR:-/leygo}/deploy/actualizador.sh"]
@@ -130,7 +130,7 @@ services:
   #   docker compose --profile redis --profile qdrant up -d
   # El perfil "local" levanta los tres. Sin perfil no se levanta ninguno (producción o instancias propias).
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     profiles: [local, redis]
     restart: unless-stopped
     # Si no puede guardar su copia en disco (p. ej. disco lleno), sigue funcionando en vez de bloquear
@@ -140,7 +140,7 @@ services:
       - redis_data:/data
 
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:latest@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649
     profiles: [local, qdrant]
     restart: unless-stopped
     volumes:
@@ -148,7 +148,7 @@ services:
 
   # Modelos y embeddings locales. El asistente descarga el modelo de embeddings que elijas.
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:latest@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     profiles: [local, ollama]
     restart: unless-stopped
     volumes:
