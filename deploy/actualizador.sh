@@ -190,6 +190,7 @@ navegador() { [ -f deploy/navegador.sh ] && sh deploy/navegador.sh >> "$LOG" 2>&
 navegador_arriba() {
   # El ejecutor de apps usa la imagen del agente: se recrea con la versión nueva.
   if grep -qE '^COMPOSE_PROFILES=.*apps' .env 2>/dev/null; then docker compose up -d --no-deps apps >> "$LOG" 2>&1 || echo "actualizador: el ejecutor de apps no arrancó (ver $A/ultima.log)"; fi
+  if grep -qE '^COMPOSE_PROFILES=.*mcp' .env 2>/dev/null; then docker compose up -d --no-deps mcp >> "$LOG" 2>&1 || echo "actualizador: el contenedor de servidores MCP no arrancó (ver $A/ultima.log)"; fi
   grep -qE '^COMPOSE_PROFILES=.*navegador' .env 2>/dev/null || return 0
   docker compose up -d --no-deps navegador >> "$LOG" 2>&1 || echo "actualizador: el navegador no arrancó (ver $A/ultima.log)"
 }
@@ -201,11 +202,20 @@ ajustar_ejecutor() {
   grep -qE '^[[:space:]]+apps:' docker-compose.yml || return 0
   antes="$(cksum < .env 2>/dev/null)"
   sh deploy/apps.sh >> "$LOG" 2>&1
+  # Servidores MCP locales en su propio contenedor (aparte del de las apps).
+  if grep -qE '^COMPOSE_PROFILES=.*mcp' .env 2>/dev/null && grep -qE '^[[:space:]]+mcp:' docker-compose.yml; then
+    docker compose up -d --no-deps mcp >> "$LOG" 2>&1 || echo "actualizador: el contenedor de servidores MCP no arrancó (ver $A/ultima.log)"
+  fi
   grep -qE '^COMPOSE_PROFILES=.*apps' .env 2>/dev/null || return 0
   docker compose up -d --no-deps apps >> "$LOG" 2>&1 || { echo "actualizador: el ejecutor de apps no arrancó (ver $A/ultima.log)"; return 0; }
-  # También si el agente corre con una configuración anterior (sin la dirección del ejecutor).
+  # También si el agente corre con una configuración anterior (sin la dirección de un ejecutor).
   ag="$(docker compose ps -q agent 2>/dev/null | head -n1)"
-  sin_ej=0; [ -n "$ag" ] && ! docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$ag" 2>/dev/null | grep -q '^APPS_RUNNER_URL=' && sin_ej=1
+  sin_ej=0
+  if [ -n "$ag" ]; then
+    envag="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$ag" 2>/dev/null)"
+    printf '%s\n' "$envag" | grep -q '^APPS_RUNNER_URL=' || sin_ej=1
+    grep -qE '^MCP_RUNNER_URL=' .env && ! printf '%s\n' "$envag" | grep -q '^MCP_RUNNER_URL=' && sin_ej=1
+  fi
   if [ "$(cksum < .env 2>/dev/null)" != "$antes" ] || [ "$sin_ej" = 1 ]; then
     echo "actualizador: ejecutor aislado activado; reinicio el agente para que lo use"
     docker compose up -d --no-deps agent >> "$LOG" 2>&1 || echo "actualizador: no se pudo reiniciar el agente (ver $A/ultima.log)"

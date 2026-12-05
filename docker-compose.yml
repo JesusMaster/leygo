@@ -21,8 +21,9 @@ services:
     # Para usar Redis, Qdrant u Ollama que ya corren en tu computador (host.docker.internal).
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # "apps": la red que comparte solo con el ejecutor de apps (que así no ve Redis, Qdrant ni el navegador).
-    networks: [default, apps]
+    # "apps" y "mcp": las redes que comparte solo con cada ejecutor aislado (que así no ven Redis, Qdrant, el
+    # navegador ni el otro ejecutor).
+    networks: [default, apps, mcp]
     logging:
       driver: json-file
       options: { max-size: "20m", max-file: "5" }
@@ -49,11 +50,12 @@ services:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }
 
-  # Ejecutor de las apps (perfil "apps"): compila las apps que programa el agente en Artifacts → Apps
-  # (micro-generate, npm sin scripts, tsc, vite) y corre los servidores MCP locales de la lista aprobada
-  # (Integraciones → Catálogo → Servidores locales: npm o PyPI con uv, en data/apps/.mcp). Es la imagen del agente con otro comando, SIN el .env:
+  # Ejecutor de las apps (perfil "apps"): compila y corre las apps que programa el agente en Artifacts → Apps
+  # (micro-generate, npm sin scripts, tsc, vite). Es la imagen del agente con otro comando, SIN el .env:
   # solo ve data/apps y no tiene las claves de leygo. deploy/apps.sh deja en .env el perfil,
-  # APPS_RUNNER_TOKEN y APPS_RUNNER_URL. LEYGO_APPS=0 lo apaga (entonces compila el agente).
+  # APPS_RUNNER_TOKEN y APPS_RUNNER_URL. LEYGO_APPS=0 lo apaga (entonces las apps no corren en el servidor).
+  # deploy/apps.sh deja APPS_RUNNER_MODO=apps (solo apps: los servidores MCP locales van en "mcp"); sin esa
+  # variable (instalaciones anteriores) corre también los servidores MCP locales.
   apps:
     image: ${LEYGO_REGISTRO:-ghcr.io/jesusmaster}/leygo-agent:${LEYGO_VERSION:-latest}
     profiles: [apps]
@@ -63,6 +65,7 @@ services:
     environment:
       APPS_RUNNER_TOKEN: ${APPS_RUNNER_TOKEN:-}
       APPS_DIR: /apps
+      RUNNER_MODO: ${APPS_RUNNER_MODO:-}
       NODE_ENV: production
     volumes:
       - ./data/apps:/apps
@@ -70,6 +73,37 @@ services:
     # Límites: APPS_MEMORIA y APPS_CPUS en .env (cpus no puede pasar de los núcleos del servidor).
     mem_limit: ${APPS_MEMORIA:-2g}
     cpus: ${APPS_CPUS:-1}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/salud').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+  # Servidores MCP locales (perfil "mcp"): los de la lista aprobada (Integraciones → Catálogo → Servidores
+  # locales: npm o PyPI con uv, en data/mcp/.mcp). La misma imagen con otro comando, SIN el .env, viendo solo
+  # data/mcp y en su propia red: aparte de las apps, para que el código de una app no lea las credenciales de
+  # estos servidores ni un servidor toque el código de las apps. deploy/apps.sh deja en .env el perfil,
+  # MCP_RUNNER_TOKEN y MCP_RUNNER_URL. LEYGO_MCP=0 lo apaga.
+  mcp:
+    image: ${LEYGO_REGISTRO:-ghcr.io/jesusmaster}/leygo-agent:${LEYGO_VERSION:-latest}
+    profiles: [mcp]
+    restart: unless-stopped
+    init: true
+    command: ["node", "dist/apps/runner.server.js"]
+    environment:
+      RUNNER_MODO: mcp
+      MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-}
+      MCP_DIR: /mcp
+      NODE_ENV: production
+    volumes:
+      - ./data/mcp:/mcp
+    networks: [mcp]
+    # Límites: MCP_MEMORIA y MCP_CPUS en .env.
+    mem_limit: ${MCP_MEMORIA:-1g}
+    cpus: ${MCP_CPUS:-1}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/salud').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -157,6 +191,7 @@ services:
 networks:
   default: {}
   apps: {}
+  mcp: {}
 
 volumes:
   caddy_data:
