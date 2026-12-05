@@ -8,13 +8,15 @@
 # Uso: sh deploy/apps.sh   (desde la carpeta de la instalación). Es idempotente.
 [ -f .env ] || exit 0
 leer() { grep -E "^$1=" .env | tail -n1 | cut -d= -f2- | sed -e "s/^['\"]//" -e "s/['\"]\$//"; }
+# Copia temporal del .env (tiene todas las claves): mktemp la crea 0600; antes quedaba con los permisos por defecto.
+tmpenv() { mktemp ".env.apps.XXXXXX"; }
 poner() { # clave valor (reemplaza la primera, borra repetidas)
-  t=".env.apps.$$"
+  t="$(tmpenv)" || return 1
   if grep -qE "^$1=" .env; then awk -v k="$1" -v v="$2" 'BEGIN{FS=OFS="="} $1==k { if (!h) { print k "=" v; h=1 } next } {print}' .env > "$t"
   else cat .env > "$t"; printf '%s=%s\n' "$1" "$2" >> "$t"; fi
   cat "$t" > .env; rm -f "$t"
 }
-quitar() { t=".env.apps.$$"; awk -v k="$1" 'BEGIN{FS="="} $1!=k {print}' .env > "$t"; cat "$t" > .env; rm -f "$t"; }
+quitar() { t="$(tmpenv)" || return 1; awk -v k="$1" 'BEGIN{FS="="} $1!=k {print}' .env > "$t"; cat "$t" > .env; rm -f "$t"; }
 perfiles="$(leer COMPOSE_PROFILES)"
 sin_apps="$(printf '%s' "$perfiles" | awk 'BEGIN{RS=",";ORS=""} $0!="" && $0!="apps" {printf "%s%s", s, $0; s=","}')"
 
