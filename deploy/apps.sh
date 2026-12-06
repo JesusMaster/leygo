@@ -30,6 +30,11 @@ sin_perfil() { printf '%s' "$(leer COMPOSE_PROFILES)" | awk -v p="$1" 'BEGIN{RS=
 con_perfil() { case ",$(leer COMPOSE_PROFILES)," in *,$1,*) ;; *) r="$(sin_perfil "$1")"; poner COMPOSE_PROFILES "${r:+$r,}$1" ;; esac; }
 quitar_perfil() { r="$(sin_perfil "$1")"; [ "$(leer COMPOSE_PROFILES)" = "$r" ] || poner COMPOSE_PROFILES "$r"; }
 
+# Carpetas donde leygo deja la contraseña del Redis y el Qdrant de Docker (cada contenedor monta la suya en
+# /clave). Solo las carpetas: la contraseña la pone la persona desde la interfaz (el asistente de configuración
+# en una instalación nueva; Ajustes → Sistema en una que ya funciona). Sin el archivo, todo sigue igual.
+carpeta data/servicios; carpeta data/servicios/redis; carpeta data/servicios/qdrant
+
 # Servidores MCP locales: su propio contenedor (aparte de las apps, para que el código de una app no lea sus
 # credenciales). El de las apps queda solo para apps, también con LEYGO_MCP=0.
 [ "$(leer APPS_RUNNER_MODO)" = apps ] || poner APPS_RUNNER_MODO apps

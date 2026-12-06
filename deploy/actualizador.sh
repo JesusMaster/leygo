@@ -224,9 +224,32 @@ ajustar_ejecutor() {
 ajustar_ejecutor
 publicar_log
 
+# Contraseña del Redis y el Qdrant de Docker: leygo la deja en data/servicios/<servicio>/clave cuando la persona
+# la genera o la escribe en la interfaz. Cuando ese archivo aparece o cambia, el contenedor se vuelve a crear para
+# que arranque leyéndolo (Qdrant no la toma de otra forma; a Redis leygo ya se la puso en caliente y esto solo deja
+# su arranque al día). Quien no le puso contraseña a nada no tiene esos archivos y sus contenedores no se tocan.
+# El archivo no se lee aquí (solo fecha y tamaño): lo lee el propio contenedor al arrancar.
+claves_servicios() {
+  for s in redis qdrant; do
+    f="data/servicios/$s/clave"
+    [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] || continue
+    grep -qE "data/servicios/$s:/clave" docker-compose.yml 2>/dev/null || continue
+    grep -qE "^COMPOSE_PROFILES=(.*,)?($s|local)(,|\$)" .env 2>/dev/null || continue
+    marca="$(stat -c '%Y-%s' "$f" 2>/dev/null || stat -f '%m-%z' "$f" 2>/dev/null)"
+    [ -n "$marca" ] || continue
+    [ "$marca" = "$(cat "$A/clave-$s.marca" 2>/dev/null)" ] && continue
+    echo "actualizador: contraseña de $s nueva o cambiada; su contenedor arranca de nuevo para tomarla"
+    if [ "$s" = qdrant ]; then docker compose up -d --no-deps --force-recreate qdrant >> "$LOG" 2>&1
+    else docker compose up -d --no-deps redis >> "$LOG" 2>&1; fi
+    if [ $? -eq 0 ]; then escribir "clave-$s.marca" "$marca"; else echo "actualizador: no se pudo recrear $s (ver $A/ultima.log)"; fi
+  done
+}
+claves_servicios
+
 echo "actualizador: vigilando $DIR/$A (modo $modo)"
 while :; do
   escribir actualizador.json "{\"ts\":$(date +%s),\"modo\":\"$modo\",\"sincroniza\":true}"
+  claves_servicios
   # Un enlace en lugar del pedido no se lee (llevaría a leer como root otro archivo).
   if [ -L "$A/pedido.json" ]; then rm -f "$A/pedido.json"; echo "actualizador: pedido.json era un enlace, se descarta"; fi
   if [ -f "$A/pedido.json" ]; then
