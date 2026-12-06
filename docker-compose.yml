@@ -39,13 +39,24 @@ services:
     init: true
     user: pwuser
     working_dir: /home/pwuser
-    command: ["/bin/sh", "-c", "npx -y playwright@1.63.0 run-server --port 3000 --host 0.0.0.0 --path /${NAVEGADOR_SECRETO:-leygo-navegador} --max-clients 4"]
+    # Sin NAVEGADOR_SECRETO no arranca (antes usaba una ruta conocida, y quien llegara a esta red podía manejar el
+    # navegador). El secreto lo deja deploy/navegador.sh; la revisión va aquí y no como variable obligatoria del archivo
+    # para que docker compose siga funcionando en las instalaciones que tienen el navegador apagado.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$$NAVEGADOR_SECRETO" ]; then echo "navegador: falta NAVEGADOR_SECRETO en .env. En la carpeta de leygo corre: sh deploy/navegador.sh && docker compose up -d navegador agent"; sleep 3600; exit 1; fi
+        exec npx -y playwright@1.63.0 run-server --port 3000 --host 0.0.0.0 --path "/$$NAVEGADOR_SECRETO" --max-clients 4
     mem_limit: 1g
     shm_size: 256m
-    # npx baja playwright al arrancar: su caché va en /tmp (un volumen en ~/.npm quedaría de root y pwuser no podría escribir).
+    # npx baja playwright la primera vez que arranca este contenedor: su caché va en /tmp (un volumen en ~/.npm
+    # quedaría de root y pwuser no podría escribir). En los arranques siguientes usa lo ya bajado sin ir a npm.
     environment:
+      NAVEGADOR_SECRETO: ${NAVEGADOR_SECRETO:-}
       npm_config_cache: /tmp/npm
       npm_config_update_notifier: "false"
+      npm_config_prefer_offline: "true"
     logging:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }
@@ -70,7 +81,12 @@ services:
     volumes:
       - ./data/apps:/apps
     networks: [apps]
-    # Límites: APPS_MEMORIA y APPS_CPUS en .env (cpus no puede pasar de los núcleos del servidor).
+    # Corre código que no escribió leygo (apps, dependencias de npm): sin permisos del sistema, sin poder subir de
+    # privilegios y con tope de procesos (un programa que se multiplica sin parar no tumba el servidor).
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${APPS_PROCESOS:-2048}
+    # Límites: APPS_MEMORIA, APPS_CPUS y APPS_PROCESOS en .env (cpus no puede pasar de los núcleos del servidor).
     mem_limit: ${APPS_MEMORIA:-2g}
     cpus: ${APPS_CPUS:-1}
     healthcheck:
@@ -101,7 +117,11 @@ services:
     volumes:
       - ./data/mcp:/mcp
     networks: [mcp]
-    # Límites: MCP_MEMORIA y MCP_CPUS en .env.
+    # Igual que el de apps: sin permisos del sistema, sin subir de privilegios y con tope de procesos.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${MCP_PROCESOS:-1024}
+    # Límites: MCP_MEMORIA, MCP_CPUS y MCP_PROCESOS en .env.
     mem_limit: ${MCP_MEMORIA:-1g}
     cpus: ${MCP_CPUS:-1}
     healthcheck:
